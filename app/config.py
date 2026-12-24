@@ -29,6 +29,7 @@ DEFAULT_CONFIG: dict = {
         "username": "admin",
         "password": "music123",
         "web_token": "",
+        "mcp_token": "",
         "subsonic_max_bit_rate": 0,
     },
     "scan": {

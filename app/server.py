@@ -1067,8 +1067,19 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
                          getattr(result, "content_type", "text/xml; charset=utf-8"))
 
     # ---- MCP (搜歌/歌单导入) 端点，与主服务同端口 ----
+    def _mcp_authorized(self):
+        import os, hmac
+        token = os.environ.get("CMS_MCP_TOKEN") or load_config()["server"].get("mcp_token", "")
+        if not token:
+            return True
+        auth = self.headers.get("Authorization", "")
+        return auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), token)
+
     def _mcp(self, path, query):
         """Streamable HTTP MCP 端点：POST /mcp 走 JSON-RPC，GET /mcp 返回服务信息。"""
+        if not self._mcp_authorized():
+            self._json({"ok": False, "error": "unauthorized"}, 401)
+            return
         if self.command in ("GET", "HEAD"):
             try:
                 from .mcp_server import TOOLS, SERVER_NAME, SERVER_VERSION
@@ -1144,6 +1155,9 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
                            extra={"Set-Cookie": f"cms_token={token}; Path=/; Max-Age=604800; SameSite=Lax"})
             else:
                 self._json({"ok": False, "error": "用户名或密码错误"}, 401)
+            return
+        if path == "/api/mcp-token" and self.command in ("GET", "HEAD"):
+            self._json({"ok": True, "mcp_token": cfg["server"].get("mcp_token", "")})
             return
         if path == "/api/status":
             port = cfg["server"]["port"]

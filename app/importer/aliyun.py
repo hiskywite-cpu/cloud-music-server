@@ -122,7 +122,7 @@ class AliyunClient:
         self._set_drive_id_from_info(info)
 
     def _request(
-        self, method: str, endpoint: str, body: dict | None = None, params: dict | None = None, _retry: bool = True, _raw: bool = False
+        self, method: str, endpoint: str, body: dict | None = None, params: dict | None = None, _retry: bool = True, _raw: bool = False, _rl: int = 5
     ) -> dict:
         if not _raw:
             self._ensure_token()
@@ -152,6 +152,15 @@ class AliyunClient:
             if _retry and code in ("AccessTokenInvalid", "AccessTokenExpired", "I400JD"):
                 self.refresh_access_token()
                 return self._request(method, endpoint, body=body, params=params, _retry=False)
+            # 阿里云盘限流（TooManyRequests / 请求过快）：按服务端提示毫秒数退避后自动重试最多 5 次
+            if _retry and ("请求过快" in str(msg) or code in ("TooManyRequests", "QpsLimitExceeded", 429, "429") or exc.code == 429):
+                import re as _re
+                import time as _time
+                m = _re.search(r"(\d+)\s*毫秒", str(msg))
+                wait_s = min(15.0, (int(m.group(1)) / 1000.0 + 0.5)) if m else 2.0
+                _time.sleep(wait_s)
+                if _rl > 0:
+                    return self._request(method, endpoint, body=body, params=params, _retry=_retry, _raw=_raw, _rl=_rl - 1)
             raise AliyunError(f"阿里云盘接口错误 ({method} {endpoint}): {msg}", code=code) from exc
 
     # ------------------------------------------------------------------

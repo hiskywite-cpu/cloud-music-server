@@ -942,8 +942,26 @@
           if (state.jobTimer) { clearInterval(state.jobTimer); state.jobTimer = null; }
           state.activeJobId = '';
           if (job.imported > 0 && !job.dry_run) {
-            toast('导入完成：成功 ' + job.imported + ' 首，已自动触发曲库扫描', 'ok');
+            toast('导入完成：成功 ' + job.imported + ' 首，正在同步曲库…', 'ok');
             refreshStatus(false);
+            // 后台增量扫描约需 30-40 秒，扫描结束后自动刷新曲库列表并提示完成
+            let tries = 0;
+            const waitScan = setInterval(async () => {
+              tries++;
+              try {
+                const s = await apiGet('/api/status');
+                state.status = s;
+                updateChrome();
+                if (!(s.scan && s.scan.running)) {
+                  clearInterval(waitScan);
+                  state.formats = (state.config && state.config.scan && state.config.scan.audio_formats) || state.formats;
+                  toast('新歌曲已同步到曲库，可在「曲库」页搜索试听', 'ok');
+                  if (state.view === 'library') renderLibrary();
+                  if (state.view === 'overview') renderOverview(false);
+                }
+              } catch (e) {}
+              if (tries > 60) clearInterval(waitScan);
+            }, 4000);
           } else {
             toast('任务结束：成功 ' + job.imported + ' / 跳过 ' + job.skipped + ' / 失败 ' + job.failed, 'info');
           }
@@ -968,7 +986,8 @@
       '<div class="card-head" style="margin-bottom:8px"><h3 style="font-size:15px">' + icon('download_simple') + ' 下载导入任务 · ' + esc(statusText) + '</h3>' +
       '<span class="muted">' + (job.dry_run ? '预演模式（不写网盘）' : '上传到 ' + esc(PROV_LABEL[job.provider] || job.provider || '')) + '</span></div>' +
       '<div class="progress"><i style="width:' + (running ? Math.max(4, pct) : pct) + '%"></i></div>' +
-      '<div class="progress-meta"><span>' + (running && job.current ? '正在处理：' + esc(job.current) : esc(job.error || (job.status === 'done' ? '后台已自动触发曲库增量扫描' : ''))) + '</span>' +
+      (running && job.current ? '<div class="muted" style="font-size:12px;margin-top:4px">曲目：' + esc(job.current) + '</div>' : '') +
+      '<div class="progress-meta"><span>' + (running ? '<span style="color:var(--accent-text)">● 进行中</span> ' + esc(job.stage || '正在连接音源下载音频…') : esc(job.error || (job.status === 'done' ? '后台已自动触发曲库增量扫描' : ''))) + '</span>' +
       '<span>已完成 ' + (job.done || 0) + '/' + (job.total || 0) + '（成功 ' + (job.imported || 0) + ' · 跳过 ' + (job.skipped || 0) + ' · 失败 ' + (job.failed || 0) + '）</span></div>' +
       (!running && (job.results || []).length ? '<details class="fold"><summary>查看逐首结果明细</summary><div style="margin-top:8px;max-height:220px;overflow:auto;font-size:12px">' +
         job.results.map((r) => {

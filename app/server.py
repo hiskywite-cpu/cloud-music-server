@@ -727,13 +727,20 @@ def _start_import_job(tracks: list, text: str, provider: str, target_dir: str | 
                 title = str(t.get("title") or "")
                 with _SEARCH_LOCK:
                     job["current"] = f"{artist + ' - ' if artist else ''}{title}"
+                    job["stage"] = "正在检查本地与网盘是否已存在…"
                     job["updated_at"] = time.time()
+                def _set_stage(text):
+                    with _SEARCH_LOCK:
+                        job["stage"] = text
+                        job["updated_at"] = time.time()
+
                 try:
                     if isinstance(t, dict) and t.get("__candidate__"):
                         r = imp.import_candidate_track(
                             candidate=t["__candidate__"], target_root=target_root,
                             index=index, dry_run=dry_run, force=force,
                             download_extras=imp.cfg.get("download_extras", True),
+                            stage_cb=_set_stage,
                         )
                     else:
                         r = imp.import_track(

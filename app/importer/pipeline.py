@@ -138,7 +138,10 @@ class MusicImporter:
         self._cookie_override = cookie
         self.uploader = uploader
         self.store = store or Store(str(DEFAULT_DB_PATH))
-        self._lock = threading.Lock()
+        # 必须用 RLock（可重入锁）！原代码用 threading.Lock()，
+        # get_uploader() 在持有锁时访问 self.client 属性（内部再次 with self._lock），
+        # 导致首次上传时 100% 死锁，下载完成后任务永远卡死无进度。
+        self._lock = threading.RLock()
 
     @property
     def provider(self) -> str:
@@ -189,13 +192,17 @@ class MusicImporter:
             return self._client
 
     def get_uploader(self):
+        if self.uploader is not None:
+            return self.uploader
+        # 先取 client（自带 RLock），再进锁赋值，双重避免嵌套死锁
+        c = self.client
         with self._lock:
             if self.uploader is None:
                 if self.provider == "aliyun":
                     from .aliyun import AliyunUploader
-                    self.uploader = AliyunUploader(self.client)
+                    self.uploader = AliyunUploader(c)
                 else:
-                    self.uploader = QuarkUploader(self.client)
+                    self.uploader = QuarkUploader(c)
             return self.uploader
 
     # ------------------------------------------------------------------
@@ -278,6 +285,7 @@ class MusicImporter:
         dry_run: bool = False,
         force: bool = False,
         download_extras: bool | None = None,
+        stage_cb=None,
     ) -> dict:
         """按用户明确选中的候选（音质/版本固定）下载并上传到网盘。"""
         from .music_source import download_track
@@ -307,10 +315,19 @@ class MusicImporter:
                     "track": track_info, "existing_path": dup["path"],
                 }
 
+        def _stage(msg):
+            if stage_cb:
+                try:
+                    stage_cb(msg)
+                except Exception:
+                    pass
+
         work_dir = tempfile.mkdtemp(prefix="music_dl_")
         try:
             timeout = float(self.cfg.get("download_timeout", 20))
+            _stage("正在从音源下载音频文件…")
             dl = download_track(candidate, work_dir, timeout=max(20.0, timeout * 2), download_extras=False)
+            _stage("下载完成（" + str(round(dl.get('size', 0) / 1048576, 1)) + " MB），准备上传网盘…")
             real_artist = clean_filename_part(artist)
             real_title = clean_filename_part(title)
             ext = dl.get("ext") or "mp3"
@@ -321,8 +338,10 @@ class MusicImporter:
                     "size_mb": round(dl.get("size", 0) / (1024 * 1024), 2), "source": candidate.get("source"),
                     "dest_path": f"{dest_subdir}/{remote_name}",
                 }
+            _stage(f"正在上传到{self.provider_label}：{dest_subdir}（优先秒传，失败则分片上传）…")
             dest_fid = self.client.ensure_dir(dest_subdir)
             up = self.get_uploader().upload_file(dl["path"], dest_fid, remote_name=remote_name)
+            _stage("上传完成" + ("（秒传成功）" if up.get("instant") else ""))
             target_path = f"{dest_subdir}/{up.get('file_name') or remote_name}"
             self.store.record_import(
                 artist, title, up.get("file_name") or remote_name,

@@ -709,10 +709,11 @@
       } else if (isActive) {
         actions = '<span class="muted" style="font-size:13px">此网盘正在对外提供音乐服务</span>' +
           '<button class="btn btn-secondary btn-sm" type="button" data-prov-scan="1">' + icon('arrow_clockwise') + '扫描此网盘</button>' +
+          '<button class="btn btn-secondary btn-sm" type="button" data-qr="' + k + '">' + icon('qr_code') + '扫码换号</button>' +
           '<button class="btn btn-danger-ghost btn-sm" type="button" data-logout-prov="' + k + '">' + icon('sign_out') + '退出登录</button>';
       } else {
         actions = '<button class="btn btn-primary btn-sm" type="button" data-switch-prov="' + k + '">' + icon('swap') + '设为当前网盘</button>' +
-          '<button class="btn btn-secondary btn-sm" type="button" data-qr="' + k + '">重新扫码</button>' +
+          '<button class="btn btn-secondary btn-sm" type="button" data-qr="' + k + '">' + icon('qr_code') + '扫码登录</button>' +
           '<button class="btn btn-danger-ghost btn-sm" type="button" data-logout-prov="' + k + '">' + icon('sign_out') + '退出登录</button>';
       }
 
@@ -785,7 +786,7 @@
         '<li>成功后系统会自动启用该网盘并开始扫描音乐</li>' +
       '</ol>' +
       '<div class="qr-status" id="qrStatus">正在获取二维码…</div>' +
-      '<div class="modal-actions"><button type="button" class="btn btn-secondary btn-sm" id="qrRetry">刷新二维码</button></div>',
+      '<div class="modal-actions" style="justify-content:space-between"><button type="button" class="btn btn-secondary btn-sm" id="qrRetry">刷新二维码</button><button type="button" class="btn btn-ghost btn-sm" id="qrManualBtn">改用手动填写凭证</button></div>',
       cleanup
     );
 
@@ -803,32 +804,66 @@
         if (provider === 'quark') {
           new QRCode(box, { text: d.qr_url, width: 220, height: 220, correctLevel: QRCode.CorrectLevel.M });
         } else {
+          // 通过主服务同源代理拉取二维码图片，避免部署在服务器/公网时跨域或远程防盗链导致图片加载失败「一片空白没反应」
           const img = document.createElement('img');
-          img.src = d.qr_url;
           img.alt = '阿里云盘二维码';
           img.style.width = '220px';
           img.style.height = '220px';
+          img.src = '/api/qr/image?u=' + encodeURIComponent(d.qr_url) + '&token=' + encodeURIComponent(state.token);
+          img.onerror = function () {
+            // 备用：直接尝试原始远程 URL
+            if (!this.dataset.fallback) {
+              this.dataset.fallback = '1';
+              this.src = d.qr_url;
+            } else {
+              stEl.className = 'qr-status err';
+              stEl.textContent = '二维码图片加载失败：请检查服务器能否访问 openapi.alipan.com，或点击下方「手动填写凭证」';
+            }
+          };
           box.appendChild(img);
         }
-        stEl.textContent = '等待手机扫码并确认…';
+        stEl.textContent = '等待手机扫码…（扫码后请在手机上点确认登录）';
+        let pollFails = 0;
+        let waited = 0;
         timer = setInterval(async () => {
+          waited += 2;
           try {
             const s = await apiGet('/api/providers/qr/status?session_id=' + encodeURIComponent(d.session_id));
+            pollFails = 0;
             if (s.status === 'success') {
               cleanup();
               stEl.className = 'qr-status ok';
-              stEl.textContent = '登录成功！已切换到 ' + label;
+              stEl.textContent = '登录成功！已切换到 ' + label + '，正在后台同步曲库…';
               toast(label + '登录成功，已设为当前网盘并开始扫描', 'ok');
-              await refreshStatus(true);
-              setTimeout(() => closeModal(), 1200);
+              try { await refreshStatus(true); } catch (re) {}
+              setTimeout(() => {
+                closeModal();
+                if (state.view !== 'providers') location.hash = '#providers';
+                refreshStatus(false).catch(() => {});
+              }, 900);
             } else if (s.status === 'error') {
               cleanup();
               stEl.className = 'qr-status err';
-              stEl.textContent = s.error || '二维码已过期，请点击刷新';
+              stEl.textContent = (s.error || '二维码已过期，请点击下方「刷新二维码」') + '（可点下方刷新二维码重试）';
             } else {
-              stEl.textContent = '等待手机扫码并确认…';
+              const secs = Math.floor(waited / 60);
+              stEl.textContent = secs > 0
+                ? ('等待手机确认…（已等待 ' + secs + ' 分钟，若二维码失效请点刷新）')
+                : '等待手机扫码…（扫码后请在手机上点确认登录）';
             }
-          } catch (e) {}
+          } catch (e) {
+            pollFails++;
+            // 不再静默吞掉异常：连续 3 次请求失败（如后台未登录 401、服务重启 404）立刻在弹窗明确告知用户
+            if (e && e.status === 401) {
+              pollFails = 99;
+            }
+            if (pollFails >= 3) {
+              cleanup();
+              stEl.className = 'qr-status err';
+              stEl.textContent = '状态查询中断：' + (e && e.message ? e.message : '网络或服务连接异常') +
+                (e && e.status === 401 ? '（请先在弹窗提示中登录管理后台，或刷新页面重新登录后台账号）' : '（请刷新页面或点击「刷新二维码」）');
+            }
+          }
         }, 2000);
       } catch (e) {
         stEl.className = 'qr-status err';
@@ -836,6 +871,7 @@
       }
     }
     $('#qrRetry').onclick = startQr;
+    $('#qrManualBtn').onclick = () => { closeModal(); toast('请在' + label + '卡片下方展开「手动填写凭证」粘贴登录信息', 'info'); };
     startQr();
   }
 

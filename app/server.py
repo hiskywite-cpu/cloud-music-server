@@ -1118,6 +1118,21 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
             else:
                 self._json({"ok": True, "config": public_config(update_config({"server": {"password": body["password"]}}))})
             return
+        # 二维码图片代理：把外部二维码图片 URL 转为同源返回（部分服务器/浏览器跨域或防盗链会导致阿里二维码 img 裂开）
+        if path == "/api/qr/image" and self.command == "GET":
+            target_url = (query.get("u", [""])[0] or "").strip()
+            allowed = target_url.startswith("https://openapi.alipan.com/oauth/qrcode/") or target_url.startswith("https://openapi.aliyundrive.com/oauth/qrcode/")
+            if not allowed:
+                self._json({"ok": False, "error": "不支持的二维码地址"}, 400)
+                return
+            try:
+                rq = urllib.request.Request(target_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(rq, timeout=15) as rq_resp:
+                    img_bytes = rq_resp.read()
+                self._send_bytes(200, img_bytes, "image/jpeg", extra={"Cache-Control": "no-store"})
+            except Exception as exc:
+                self._json({"ok": False, "error": f"拉取二维码图片失败: {exc}"}, 502)
+            return
         if path == "/api/providers/status":
             result = {"ok": True, "active": active_provider()}
             for provider in ("quark", "aliyun"):
@@ -1248,7 +1263,8 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
             if session:
                 self._json({"ok": True, "status": session["status"], "error": session.get("error", "")})
             else:
-                self._json({"ok": False, "error": "session not found"}, 404)
+                # 返回 HTTP 200 + status:"error"，前端更容易识别并展示「二维码会话不存在/已失效，请刷新二维码」，而不是 404 被误当成网络故障静默
+                self._json({"ok": True, "status": "error", "error": "二维码会话不存在或已失效（例如服务重启过），请点击刷新二维码"})
             return
         if path == "/api/scan/start" and self.command == "POST":
             if _library_call("get_scan_status", {}).get("running"):
@@ -1307,6 +1323,12 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
 
     def _qr_start(self, provider):
         try:
+            # 清理同网盘旧的未完成二维码会话，避免用户重复点「获取二维码」后多个旧轮询同时抢状态
+            with _QR_LOCK:
+                stale = [k for k, v in _QR_SESSIONS.items() if v.get("provider") == provider and v.get("status") == "pending"]
+                for k in stale:
+                    _QR_SESSIONS[k]["status"] = "error"
+                    _QR_SESSIONS[k]["error"] = "已生成新的二维码，此旧码已作废"
             result = None
             last_exc = None
             for _attempt in range(3):

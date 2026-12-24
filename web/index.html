@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>云音乐 · Subsonic 音乐库</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css">
+<script>
+// 在 CSS 加载前恢复主题，避免闪白
+(function () {
+  try {
+    var t = localStorage.getItem('cms_theme');
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) document.documentElement.setAttribute('data-theme', 'light');
+  } catch (e) {}
+})();
+</script>
+</head>
+<body>
+
+<!-- 登录页 -->
+<div id="loginView" class="login-view" hidden>
+  <div class="login-card">
+    <div class="login-brand">
+      <img src="/favicon.svg" alt="" class="brand-logo">
+      <h1>云音乐</h1>
+      <p>Subsonic 音乐库 · 管理后台</p>
+    </div>
+    <form id="loginForm" class="login-form" autocomplete="on">
+      <label class="field">
+        <span>账号</span>
+        <input type="text" name="username" id="loginUser" value="admin" autocomplete="username" required>
+      </label>
+      <label class="field">
+        <span>密码</span>
+        <input type="password" name="password" id="loginPass" placeholder="请输入密码" autocomplete="current-password" required>
+      </label>
+      <button type="submit" class="btn btn-primary btn-block" id="loginBtn">登录管理后台</button>
+      <p class="login-hint">默认账号 <code>admin</code>，默认密码 <code>music123</code>，登录后可在「设置」中修改。</p>
+      <p class="login-error" id="loginError" hidden></p>
+    </form>
+  </div>
+</div>
+
+<!-- 主界面 -->
+<div id="appView" class="app" hidden>
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#overview">
+      <img src="/favicon.svg" alt="" class="brand-logo">
+      <span class="brand-text">
+        <strong>云音乐</strong>
+        <small>Cloud Music</small>
+      </span>
+    </a>
+    <nav class="nav" id="mainNav" aria-label="主导航">
+      <a class="nav-item" href="#overview" data-view="overview" data-icon="squares_four"><span>概览</span></a>
+      <a class="nav-item" href="#library" data-view="library" data-icon="music_notes"><span>曲库</span></a>
+      <a class="nav-item" href="#search" data-view="search" data-icon="magnifying_glass"><span>搜歌下载</span></a>
+      <a class="nav-item" href="#providers" data-view="providers" data-icon="cloud"><span>网盘账号</span></a>
+      <a class="nav-item" href="#settings" data-view="settings" data-icon="gear_six"><span>设置</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="side-meta" id="sideMeta">正在连接…</div>
+      <button class="btn btn-ghost btn-sm" id="logoutBtn" type="button">退出后台</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="打开菜单" data-icon="list"></button>
+      <div class="topbar-title">
+        <h1 id="viewTitle">概览</h1>
+      </div>
+      <div class="topbar-actions">
+        <button class="provider-chip" id="activeProviderChip" type="button" title="前往网盘账号" data-jump="#providers" hidden></button>
+        <span class="pill" id="scanPill" hidden></span>
+        <button class="icon-btn" id="themeBtn" type="button" title="切换深浅主题" aria-label="切换深浅主题" data-icon="sun"></button>
+        <button class="icon-btn" id="refreshBtn" type="button" title="刷新数据" aria-label="刷新数据" data-icon="arrow_clockwise"></button>
+      </div>
+    </header>
+
+    <main class="content" id="content">
+
+      <!-- 概览 -->
+      <section class="view" id="view-overview" hidden>
+        <div class="empty-state" id="ovEmpty" hidden>
+          <h2>尚未启用任何网盘</h2>
+          <p>请到「网盘账号」登录或启用一个网盘，曲库与播放器才会展出音乐。</p>
+          <button class="btn btn-primary" type="button" data-jump="#providers">前往网盘账号</button>
+        </div>
+        <div id="ovBody">
+          <div class="section-head">
+            <div>
+              <h2>曲库概况</h2>
+              <p class="muted" id="ovSource">当前展出：<span class="skeleton-inline"></span></p>
+            </div>
+            <button class="btn btn-secondary btn-sm" type="button" data-jump="#library">浏览曲库</button>
+          </div>
+          <div class="stat-grid" id="statGrid"></div>
+
+          <div class="card guide-card">
+            <div class="card-head">
+              <div>
+                <h3>播放器连接指南</h3>
+                <p class="muted">手机 / 电脑上的 Subsonic 播放器按下面填写即可。</p>
+              </div>
+              <span class="badge badge-accent">Subsonic</span>
+            </div>
+            <div class="guide-grid">
+              <div class="guide-col">
+                <h4 class="sub-title">1. 服务器地址</h4>
+                <div class="url-list" id="urlList"></div>
+                <div class="notice notice-warn">
+                  <span data-icon-slot="warning_circle"></span>
+                  <div>
+                    <strong>手机上千万不要填 <code>127.0.0.1</code></strong>
+                    <p>必须填电脑的局域网地址，且手机与电脑连接同一个 Wi-Fi。Windows 首次启动弹出防火墙提示时，请选择「专用网络 · 允许访问」。</p>
+                  </div>
+                </div>
+              </div>
+              <div class="guide-col">
+                <h4 class="sub-title">2. 连接参数</h4>
+                <table class="param-table">
+                  <tbody>
+                    <tr><th>服务器类型</th><td><span class="badge badge-accent">Subsonic</span></td></tr>
+                    <tr><th>地址</th><td><code id="paramAddr">—</code></td></tr>
+                    <tr><th>端口</th><td><code id="paramPort">—</code></td></tr>
+                    <tr><th>用户名</th><td><code id="paramUser">—</code></td></tr>
+                    <tr><th>密码</th><td class="muted">默认 <code>music123</code>，若已修改请填新密码（可在设置页修改）。</td></tr>
+                  </tbody>
+                </table>
+                <div class="test-row">
+                  <input type="password" id="testPass" class="input input-sm" placeholder="输入密码进行测试" aria-label="测试密码">
+                  <button class="btn btn-secondary btn-sm" id="testBtn" type="button">测试连接</button>
+                </div>
+                <div class="test-result" id="testResult" hidden></div>
+              </div>
+            </div>
+            <details class="fold">
+              <summary>主流播放器填写步骤 <span class="muted">Symfonium · Tempo · Amperfy · Feishin</span></summary>
+              <div class="guide-grid guide-grid-4" id="playerGuides"></div>
+            </details>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>扫描与补全</h3>
+                <p class="muted" id="scanDesc">从当前网盘拉取音乐文件入库，只收录白名单内的音频格式。</p>
+              </div>
+            </div>
+            <div class="scan-actions">
+              <button class="btn btn-primary" id="scanStartBtn" type="button">扫描当前网盘音乐</button>
+              <button class="btn btn-danger-ghost" id="scanStopBtn" type="button" disabled>停止扫描</button>
+              <button class="btn btn-secondary" id="enrichBtn" type="button">补全封面歌词</button>
+            </div>
+            <div class="fmt-whitelist" id="fmtWhitelist"></div>
+            <div class="scan-progress" id="scanProgress"></div>
+            <div class="enrich-progress" id="enrichProgress"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 曲库 -->
+      <section class="view" id="view-library" hidden>
+        <div class="toolbar">
+          <div class="seg" id="libTabs" role="tablist">
+            <button type="button" class="seg-btn active" data-mode="songs" role="tab">歌曲</button>
+            <button type="button" class="seg-btn" data-mode="artists" role="tab">歌手</button>
+            <button type="button" class="seg-btn" data-mode="albums" role="tab">专辑</button>
+            <button type="button" class="seg-btn" data-mode="folders" role="tab">文件夹</button>
+          </div>
+          <div class="toolbar-right">
+            <select id="libFormat" class="select" aria-label="筛选格式"><option value="">全部格式</option></select>
+            <div class="search-box">
+              <span data-icon-slot="magnifying_glass"></span>
+              <input type="search" id="libSearch" placeholder="搜索歌名 / 歌手 / 专辑" aria-label="搜索曲库">
+            </div>
+          </div>
+        </div>
+        <div class="lib-body" id="libBody"></div>
+        <div class="pager" id="libPager"></div>
+      </section>
+
+      <!-- 搜歌下载 -->
+      <section class="view" id="view-search" hidden>
+        <div class="import-progress" id="importProgress" hidden></div>
+
+        <div class="empty-state empty-inline" id="searchEmpty" hidden>
+          <h3>尚未启用网盘</h3>
+          <p>搜到的歌曲需要上传到一个网盘，请先在「网盘账号」登录或启用一个网盘。</p>
+          <button class="btn btn-primary btn-sm" type="button" data-jump="#providers">前往网盘账号</button>
+        </div>
+
+        <div id="searchBody">
+          <div class="search-panel">
+            <div class="search-row">
+              <div class="search-box search-box-lg">
+                <span data-icon-slot="magnifying_glass"></span>
+                <input type="search" id="dlQuery" placeholder="搜索歌曲，支持「周杰伦 晴天」或「周杰伦 - 晴天」" aria-label="搜索要下载的歌曲">
+              </div>
+              <select id="dlProvider" class="select" aria-label="下载到哪个网盘"></select>
+              <button class="btn btn-primary" id="dlSearchBtn" type="button">搜索</button>
+            </div>
+            <div class="field-inline">
+              <label for="dlDir">保存目录</label>
+              <input type="text" id="dlDir" class="input input-sm" placeholder="/音乐/歌单">
+            </div>
+          </div>
+
+          <div class="result-head" id="resultHead" hidden>
+            <label class="check"><input type="checkbox" id="dlAll"><span>全选</span></label>
+            <span class="muted" id="dlCount"></span>
+            <div class="head-actions">
+              <button class="btn btn-secondary btn-sm" id="dlDryBtn" type="button" disabled>预演</button>
+              <button class="btn btn-primary btn-sm" id="dlBatchBtn" type="button" disabled>批量下载选中</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="dlResult"></div>
+
+          <div class="card playlist-card">
+            <div class="card-head">
+              <div>
+                <h3>歌单批量导入</h3>
+                <p class="muted">粘贴网易云分享链接 / 分享文案，或每行一首「歌手 - 歌名」。</p>
+              </div>
+            </div>
+            <textarea id="plText" class="textarea" rows="4" placeholder="例如：https://music.163.com/... 或 每行「周杰伦 - 晴天」"></textarea>
+            <div class="scan-actions">
+              <button class="btn btn-secondary" id="plParseBtn" type="button">解析歌单</button>
+              <button class="btn btn-primary" id="plImportBtn" type="button" disabled>开始导入</button>
+              <span class="muted" id="plMeta"></span>
+            </div>
+            <div class="table-wrap" id="plPreview"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 网盘账号 -->
+      <section class="view" id="view-providers" hidden>
+        <div class="notice notice-info">
+          <span data-icon-slot="info"></span>
+          <div>
+            <strong>单网盘模式</strong>
+            <p>同一时间只展出并使用一个网盘的音乐。你可以给两个网盘都登录好凭证，随时一键切换。</p>
+          </div>
+        </div>
+        <div class="prov-grid" id="provGrid"></div>
+      </section>
+
+      <!-- 设置 -->
+      <section class="view" id="view-settings" hidden>
+        <div class="settings-grid" id="settingsBody"></div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- 底部播放器（独立于视图，切换 Tab 不中断播放） -->
+<div class="player" id="player" hidden>
+  <div class="player-info">
+    <div class="cover cover-sm" id="playerCover"></div>
+    <div class="player-meta">
+      <div class="player-title" id="playerTitle">未在播放</div>
+      <div class="player-artist" id="playerArtist">—</div>
+    </div>
+  </div>
+  <div class="player-ctrl">
+    <button class="icon-btn" id="prevBtn" type="button" title="上一首" aria-label="上一首" data-icon="skip_back"></button>
+    <button class="play-btn" id="playBtn" type="button" title="播放 / 暂停" aria-label="播放或暂停" data-icon="play"></button>
+    <button class="icon-btn" id="nextBtn" type="button" title="下一首" aria-label="下一首" data-icon="skip_forward"></button>
+  </div>
+  <div class="player-audio">
+    <audio id="audioEl" controls preload="metadata"></audio>
+  </div>
+  <span class="badge" id="playerFmt"></span>
+</div>
+
+<!-- 通用弹窗 -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-backdrop" data-close="1"></div>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h3 id="modalTitle"></h3>
+      <button class="icon-btn" id="modalCloseBtn" type="button" aria-label="关闭" data-icon="x"></button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+
+<script src="/qrcode.min.js"></script>
+<script src="/icons.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

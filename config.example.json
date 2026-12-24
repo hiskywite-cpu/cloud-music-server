@@ -1,0 +1,38 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 4533,
+    "username": "admin",
+    "password": "music123"
+  },
+  "scan": {
+    "audio_formats": [".flac", ".mp3"],
+    "roots": {
+      "quark": ["/音乐"],
+      "aliyun": ["/音乐", "/Music"]
+    },
+    "auto_scan_interval_minutes": 60,
+    "scan_on_startup": true
+  },
+  "providers": {
+    "active": "aliyun",
+    "quark": {
+      "cookie_file": "data/secrets/quark_cookie.txt"
+    },
+    "aliyun": {
+      "token_file": "data/secrets/aliyun_token.json",
+      "drive_type": "resource"
+    }
+  },
+  "enrich": {
+    "netease_enabled": true,
+    "fetch_lyrics": true,
+    "fetch_covers": true
+  },
+  "importer": {
+    "storage_provider": "aliyun",
+    "target_root": "/音乐/歌单",
+    "group_by_artist": true,
+    "preferred_formats": ["flac", "320k", "128k"]
+  }
+}

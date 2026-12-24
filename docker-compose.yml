@@ -1,0 +1,14 @@
+services:
+  cloud-music:
+    build: .
+    container_name: cloud-music-server
+    restart: unless-stopped
+    ports:
+      - "4533:4533"
+    volumes:
+      # 持久化曲库索引、封面缓存、网盘 Cookie/Token（重要：不要删除）
+      - ./data:/app/data
+      # 可选：把本地配置挂载进去（首次可留空，程序会自动生成）
+      # - ./config.json:/app/config.json
+    environment:
+      - TZ=Asia/Shanghai

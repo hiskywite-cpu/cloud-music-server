@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -303,20 +304,26 @@ def start_aliyun_qr() -> dict:
     return {"sid": sid, "qr_url": qr_url}
 
 
-def _exchange_code(auth_code: str, opener) -> dict:
-    q = urllib.parse.urlencode({"grant_type": "authorization_code", "code": auth_code})
+def _exchange_code(auth_code: str, opener, sid: str = "") -> dict:
+    q = urllib.parse.urlencode({"client_id": "", "client_secret": "", "server_use": "true", "grant_type": "authorization_code", "code": sid or auth_code, "sid": sid or auth_code})
     cb_url = f"{OP_BASE}/alicloud/callback?{q}"
-    req = urllib.request.Request(
-        cb_url,
-        headers={
-            "User-Agent": DEFAULT_UA,
-            "Origin": OP_BASE,
-            "Referer": OP_BASE + "/",
-            "Cookie": "driver_txt=alicloud_qr; server_use=true",
-        },
-    )
-    with opener.open(req, timeout=20) as r:
-        tok = json.loads(r.read().decode("utf-8", "ignore"))
+    tok = None
+    last_exc = None
+    for cookie in (None, "driver_txt=alicloud_qr; server_use=true"):
+        headers = {"User-Agent": DEFAULT_UA, "Origin": OP_BASE, "Referer": OP_BASE + "/"}
+        if cookie:
+            headers["Cookie"] = cookie
+        req = urllib.request.Request(cb_url, headers=headers)
+        try:
+            with opener.open(req, timeout=20) as r:
+                tok = json.loads(r.read().decode("utf-8", "ignore"))
+            break
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "ignore")[:300]
+            logger.warning("aliyun exchange HTTP %s cookie=%s body=%s", exc.code, bool(cookie), body)
+            last_exc = exc
+    if tok is None:
+        raise last_exc
     if not tok.get("access_token") or not tok.get("refresh_token"):
         raise RuntimeError(f"阿里云盘换取令牌失败: {tok.get('message') or '返回缺少令牌'}")
     return {"access_token": tok["access_token"], "refresh_token": tok["refresh_token"]}
@@ -337,9 +344,12 @@ def poll_aliyun_qr(sid: str, timeout_seconds: int = 180) -> dict:
             with urllib.request.urlopen(req_q, timeout=12) as r:
                 st_obj = json.loads(r.read().decode("utf-8", "ignore"))
             q_status = st_obj.get("status") or ""
+            if q_status != last_msg:
+                logger.warning("aliyun QR status: %s", q_status)
             last_msg = q_status
             if q_status == "LoginSuccess":
-                tokens = _exchange_code(st_obj.get("authCode") or sid, opener)
+                logger.warning("aliyun QR success keys=%s authCode_len=%s", sorted(st_obj.keys()), len(st_obj.get("authCode") or ""))
+                tokens = _exchange_code(st_obj.get("authCode") or sid, opener, sid)
                 fp = _token_file_path()
                 fp.parent.mkdir(parents=True, exist_ok=True)
                 existing = _read_token_file()
@@ -354,6 +364,7 @@ def poll_aliyun_qr(sid: str, timeout_seconds: int = 180) -> dict:
         except RuntimeError:
             raise
         except Exception as exc:
+            logger.warning("aliyun QR poll error: %s: %s", type(exc).__name__, str(exc)[:200])
             last_msg = str(exc)[:60]
         time.sleep(2)
     raise TimeoutError(f"阿里云盘扫码超时（最后状态：{last_msg}），请重新扫码")

@@ -228,7 +228,8 @@
     if (!state.token) { showLogin(); return; }
 
     try {
-      await apiGet('/api/status');
+      // 必须先保存初始状态再渲染路由，否则首次进 #search / #providers 时 state.status 为空会误报“尚未启用网盘”
+      state.status = await apiGet('/api/status');
       showApp();
       routeFromHash();
       startStatusLoop();
@@ -265,6 +266,7 @@
       if (!fastOnly) renderCurrentViewLight();
       else {
         if (state.view === 'overview') renderScanCards();
+        else if (state.view === 'search') syncSearchAvailability();
         updateTopbarPills();
       }
     } catch (e) {
@@ -273,7 +275,38 @@
   }
 
   function activeProvider() {
-    return (state.status && state.status.active_provider) || (state.status && state.status.server && state.status.server.active_provider) || '';
+    if (!state.status) return '';
+    const direct = state.status.active_provider || (state.status.server && state.status.server.active_provider);
+    if (direct) return direct;
+    // 兜底：从 providers 列表里找 active=true 的那个
+    const provs = state.status.providers || {};
+    for (const k of ['quark', 'aliyun']) {
+      if (provs[k] && provs[k].active) return k;
+    }
+    return '';
+  }
+
+  // 仅同步「搜歌下载」页的空状态提示与进度卡片，不重建表单/下拉框/搜索结果（避免打断用户输入）
+  function syncSearchAvailability() {
+    const boxEmpty = $('#searchEmpty');
+    const boxBody = $('#searchBody');
+    if (!boxEmpty || !boxBody) return;
+    const ap = activeProvider();
+    boxEmpty.hidden = !!ap;
+    boxBody.hidden = false;
+    if (ap) {
+      const sel = $('#dlProvider');
+      if (sel && (!sel.options.length || sel.dataset.forActive !== ap)) {
+        sel.dataset.forActive = ap;
+        const provs = (state.status && state.status.providers) || {};
+        const loggedKeys = ['quark', 'aliyun'].filter((k) => (provs[k] && (provs[k].configured || provs[k].ok)) && !(provs[k].error && provs[k].error.indexOf('未登录') !== -1));
+        const keys = loggedKeys.length ? loggedKeys : ['quark', 'aliyun'];
+        sel.innerHTML = keys.map((k) => '<option value="' + k + '" ' + (ap === k ? 'selected' : '') + '>' + esc(PROV_LABEL[k]) + '</option>').join('');
+      }
+      if (state.status && state.status.search_job && state.status.search_job.status === 'running') {
+        if (!state.activeJobId && state.status.search_job.id) startJobPolling(state.status.search_job.id);
+      }
+    }
   }
 
   function updateChrome() {
@@ -322,6 +355,7 @@
   function renderCurrentViewLight() {
     if (state.view === 'overview') renderOverview(false);
     else if (state.view === 'providers') renderProviders();
+    else if (state.view === 'search') syncSearchAvailability();
   }
 
   // ---------------------------------------------------------------- 概览
@@ -1208,6 +1242,7 @@
         if (r.token) {
           state.token = r.token;
           localStorage.setItem('cms_token', r.token);
+          try { state.status = await apiGet('/api/status'); } catch (err) {}
           showApp();
           routeFromHash();
           startStatusLoop();

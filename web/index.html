@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
@@ -165,25 +165,44 @@
         </div>
         <div id="searchBody">
           <div class="panel">
-            <div class="panel-head"><h3>单曲搜索下载</h3><span class="muted">点哪条候选下哪条音质，自动查重</span></div>
+            <div class="panel-head"><h3>搜索音乐</h3><span class="muted">优先搜当前网盘已有歌曲 · 网盘没有才下载</span></div>
             <div class="search-row">
-              <input type="search" id="dlQuery" class="input search-box-lg" placeholder="搜索歌曲，支持「周杰伦 晴天」或「周杰伦 - 晴天」" aria-label="搜索要下载的歌曲">
+              <input type="search" id="dlQuery" class="input search-box-lg" placeholder="输入歌名或歌手，如「周杰伦 晴天」" aria-label="搜索音乐">
               <select id="dlProvider" class="select" aria-label="下载到哪个网盘"></select>
               <button class="btn btn-acc" id="dlSearchBtn" type="button">搜索</button>
             </div>
-            <div class="field-inline">
+            <p class="muted" style="font-size:12.5px;margin:6px 0 12px">已收录在网盘里的歌直接播放；网盘里没有的歌会自动为你搜索音源并提供下载。</p>
+            <div class="field-inline" id="dlDirRow" hidden>
               <label for="dlDir">上传目录</label>
               <input type="text" id="dlDir" class="input input-sm" placeholder="/音乐/歌单">
             </div>
-            <div class="result-head" id="resultHead" hidden>
-              <label class="check"><input type="checkbox" id="dlAll"><span>全选</span></label>
-              <span class="muted" id="dlCount"></span>
-              <div class="result-actions">
-                <button class="btn btn-out btn-sm" id="dlDryBtn" type="button" disabled>预演</button>
-                <button class="btn btn-acc btn-sm" id="dlBatchBtn" type="button" disabled>批量下载选中</button>
+
+            <!-- 网盘已有结果 -->
+            <div id="localResultBox" hidden>
+              <div class="result-head" style="margin-bottom:10px">
+                <span class="fmt fmt-hi">网盘已有</span>
+                <strong style="font-size:13.5px;font-weight:500" id="localCountText"></strong>
+                <div class="result-actions">
+                  <button class="btn btn-acc btn-sm" type="button" id="localPlayAllBtn">全部播放</button>
+                  <button class="btn btn-out btn-sm" type="button" id="localMoreVerBtn">搜索其他音质版本</button>
+                </div>
               </div>
+              <div class="table-wrap" id="localResult"></div>
             </div>
-            <div class="table-wrap" id="dlResult"></div>
+
+            <!-- 音源下载候选 -->
+            <div id="onlineResultBox" hidden>
+              <div class="result-head" id="resultHead" style="margin-bottom:10px">
+                <span class="fmt" style="background:rgba(242,184,75,.12);color:var(--warn)">音源下载</span>
+                <span class="muted" id="dlCount"></span>
+                <div class="result-actions">
+                  <label class="check" style="font-size:12.5px"><input type="checkbox" id="dlAll"><span>全选</span></label>
+                  <button class="btn btn-out btn-sm" id="dlDryBtn" type="button" disabled>预演</button>
+                  <button class="btn btn-acc btn-sm" id="dlBatchBtn" type="button" disabled>批量下载选中</button>
+                </div>
+              </div>
+              <div class="table-wrap" id="dlResult"></div>
+            </div>
           </div>
 
           <div class="panel" style="margin-top:22px">

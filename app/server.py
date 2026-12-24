@@ -557,6 +557,11 @@ def _search_music(query: str, limit: int = 20) -> dict:
     if " - " in query:
         a, b = query.split(" - ", 1)
         artist, title = a.strip(), b.strip()
+    else:
+        # 支持「黄霄雲 星辰大海」这种空格分隔的「歌手 歌名」输入，提高歌手匹配精准度
+        parts = query.split(None, 1)
+        if len(parts) == 2 and 1 <= len(parts[0]) <= 8:
+            artist, title = parts[0], parts[1]
     try:
         cands, errs = music_source.search_candidates(artist, title)
     except TypeError:
@@ -603,7 +608,17 @@ def _search_music(query: str, limit: int = 20) -> dict:
             "hash": c.get("hash") or "",
             "_candidate": c,
         })
-    items.sort(key=lambda x: (-int(x["ext"] == "flac"), -float(x["match_score"] or 0)))
+    def _artist_rank(it):
+        ca = _norm(it.get("artist") or "")
+        if na and ca == na:
+            return 0  # 歌手完全一致最优
+        if na and na in ca:
+            return 1  # 歌手部分包含
+        if not na:
+            return 0  # 用户没指定歌手则不按歌手降权
+        return 2      # 其他歌手（如翻唱版）排在后面
+
+    items.sort(key=lambda x: (_artist_rank(x), -int(x["ext"] == "flac"), -float(x["match_score"] or 0)))
     out_items = items[:limit]
     with _SEARCH_LOCK:
         for idx, it in enumerate(out_items):
@@ -655,6 +670,63 @@ def _search_job_status() -> dict:
         if not j:
             return {"running": False}
         return {k: v for k, v in j.items() if k != "results"}
+
+
+def _search_local_tracks(q: str, limit: int = 30) -> dict:
+    """优先检索当前已启用网盘曲库里的音乐（支持「歌手 歌名」与「歌手 - 歌名」智能匹配）。"""
+    from . import library
+    prov = active_provider() or ""
+    q_clean = (q or "").strip()
+    # 若用户输入「孙燕姿 - 遇见」，既用全串模糊查，也用拆开的 歌名+歌手 精确过滤提升命中率
+    candidates_queries = [q_clean]
+    artist_hint, title_hint = "", ""
+    if " - " in q_clean:
+        artist_hint, title_hint = [x.strip() for x in q_clean.split(" - ", 1)]
+    else:
+        parts = q_clean.split(None, 1)
+        if len(parts) == 2 and len(parts[0]) <= 6:
+            artist_hint, title_hint = parts[0], parts[1]
+    if title_hint and title_hint not in candidates_queries:
+        candidates_queries.insert(0, title_hint)
+
+    found: list[dict] = []
+    seen_ids: set[str] = set()
+    for cq in candidates_queries[:2]:
+        try:
+            res = library.query_tracks(q=cq, provider=prov, page=1, page_size=max(60, limit * 3), sort="title")
+            for t in res.get("items") or []:
+                tid = str(t.get("id") or "")
+                if tid and tid not in seen_ids:
+                    seen_ids.add(tid)
+                    found.append(t)
+        except Exception:
+            pass
+    # 如果有歌手提示，把同时命中歌手的排在最前面
+    def _score(item):
+        s = 0
+        title = str(item.get("title") or "")
+        art = str(item.get("artist") or "")
+        if title_hint and title_hint.lower() in title.lower():
+            s += 5
+        if artist_hint and artist_hint.lower() in art.lower():
+            s += 4
+        if q_clean.lower() in title.lower() or q_clean.lower() in art.lower():
+            s += 2
+        return -s, title
+    found.sort(key=_score)
+    top = found[:limit]
+    items = []
+    for t in top:
+        ext = str(t.get("ext") or "").replace(".", "").upper()
+        items.append({
+            "id": t.get("id"), "title": t.get("title") or t.get("name") or "",
+            "artist": t.get("artist") or "", "album": t.get("album") or "",
+            "duration": t.get("duration") or 0, "size": t.get("size") or 0,
+            "ext": (t.get("ext") or "").lower(), "quality": ext,
+            "cover_id": t.get("cover_id") or "",
+            "path": t.get("path") or "",
+        })
+    return {"total": len(found), "items": items}
 
 
 def _search_job_list(limit: int = 10) -> list[dict]:
@@ -1209,10 +1281,30 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
         if path == "/api/search" and self.command == "GET":
             q = query.get("q", [""])[0].strip()
             if not q:
-                self._json({"ok": True, "total": 0, "items": [], "query": ""})
+                self._json({"ok": True, "total": 0, "items": [], "local_items": [], "mode": "local", "query": ""})
                 return
             limit = _int_param(query, "limit", 20, minimum=1, maximum=50)
-            self._json(_search_music(q, limit))
+            source_param = query.get("source", ["auto"])[0]
+            # source=online 时强制只搜外部音源（供“网盘已有但想看其他音质版本”使用）；
+            # source=local 时只查本地曲库；
+            # 默认 auto：优先查当前网盘已有音乐，搜到直接返回播放列表；搜不到才自动走在线搜歌下载。
+            if source_param == "local":
+                local_res = _search_local_tracks(q, limit)
+                self._json({"ok": True, "mode": "local", "query": q, "local_total": local_res["total"],
+                            "local_items": local_res["items"], "total": 0, "items": [], "provider": active_provider()})
+                return
+            if source_param != "online":
+                local_res = _search_local_tracks(q, limit)
+                if local_res["total"] > 0:
+                    self._json({"ok": True, "mode": "local", "query": q, "local_total": local_res["total"],
+                                "local_items": local_res["items"], "total": 0, "items": [], "provider": active_provider()})
+                    return
+            online = _search_music(q, limit)
+            online["mode"] = "online"
+            online["local_total"] = 0
+            online["local_items"] = []
+            online["provider"] = active_provider()
+            self._json(online)
             return
         if path == "/api/search/quality" and self.command == "POST":
             body = self._body()

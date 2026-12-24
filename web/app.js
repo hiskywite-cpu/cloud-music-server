@@ -751,6 +751,10 @@
       state.dlDirInitialized = true;
       $('#dlDir').value = (state.config && state.config.importer && state.config.importer.target_root) || '/音乐/歌单';
     }
+    // 切回本页时若已有结果，保持各自正确的显示状态
+    if ($('#localResult') && $('#localResult').innerHTML.trim() && (state.localSearchItems || []).length) {
+      $('#localResultBox').hidden = false;
+    }
     renderSearchResults();
     renderPlaylistPreview();
     if (!state.activeJobId) {
@@ -758,6 +762,10 @@
         const running = (j.jobs || []).find((x) => x.status === 'running');
         if (running) startJobPolling(running.id);
       }).catch(() => {});
+    }
+    if (state.searchItems && state.searchItems.length) {
+      $('#onlineResultBox').hidden = false;
+      $('#dlDirRow').hidden = false;
     }
   }
 
@@ -783,26 +791,75 @@
     }
   }
 
-  async function doSearchMusic() {
+  let searchSeq = 0;
+  async function doSearchMusic(forceOnline) {
     const q = ($('#dlQuery').value || '').trim();
     if (!q) { toast('请输入歌名或歌手进行搜索', 'error'); return; }
+    const seq = ++searchSeq;
     const btn = $('#dlSearchBtn');
     setLoading(btn, true, '搜索中…');
+    const boxLocal = $('#localResultBox');
+    const boxOnline = $('#onlineResultBox');
+    // 立即给出加载占位（避免旧结果残留或两框皆空白让用户以为没反应）
+    boxLocal.hidden = true;
+    boxOnline.hidden = false;
+    $('#dlResult').innerHTML = '<div class="muted" style="padding:18px">正在搜索' + (forceOnline ? '音源其他版本…' : '当前网盘与在线音源…') + '</div>';
+    $('#resultHead').hidden = true;
+    $('#dlDirRow').hidden = !forceOnline ? false : false;
     try {
-      const d = await apiGet('/api/search?q=' + encodeURIComponent(q) + '&limit=20');
-      state.searchItems = d.items || [];
+      const url = '/api/search?q=' + encodeURIComponent(q) + '&limit=20' + (forceOnline ? '&source=online' : '');
+      const d = await apiGet(url);
+      if (seq !== searchSeq) return; // 已被更新的搜索取代，丢弃过期响应
+      state.searchItems = [];
+      state.localSearchItems = [];
       state.searchSelected.clear();
-      if (!d.ok && d.error) toast(d.error, 'error');
-      renderSearchResults();
+
+      if (!forceOnline && d.mode === 'local' && (d.local_items || []).length) {
+        // 网盘里已有：优先展示可播放列表
+        state.localSearchItems = d.local_items || [];
+        boxLocal.hidden = false;
+        boxOnline.hidden = true;
+        $('#dlDirRow').hidden = true;
+        renderLocalSearchResults();
+      } else {
+        // 网盘里没有（或用户主动点“搜索其他音质版本”）：自动走在线音源下载
+        state.searchItems = d.items || [];
+        boxLocal.hidden = true;
+        boxOnline.hidden = false;
+        $('#dlDirRow').hidden = false;
+        if (forceOnline && state.searchItems.length === 0 && state.localSearchItems.length === 0) {
+          // 查一下之前是否本地有结果，如果 forceOnline 只是为了看更多版本且外部没搜到，给出提示
+        }
+        if (!d.ok && d.error) toast('音源搜索提示：' + d.error, 'error');
+        else if (!state.searchItems.length) toast(forceOnline ? '外部音源暂未搜到这首歌的其他版本' : '网盘和外部音源都暂未搜到这首歌', 'info');
+        renderSearchResults(forceOnline ? '外部音源暂未搜到这首歌的其他版本，可换个歌名试试' : '外部音源暂未搜到匹配的下载候选');
+      }
     } catch (e) { toast('搜索失败：' + e.message, 'error'); } finally { setLoading(btn, false); }
   }
 
-  function renderSearchResults() {
+  function renderLocalSearchResults() {
+    const items = state.localSearchItems || [];
+    $('#localCountText').textContent = '你的网盘已收录 ' + items.length + ' 首匹配音乐，点击即可直接播放';
+    const rows = items.map((it, i) => {
+      const ext = String(it.ext || '').replace('.', '').toLowerCase();
+      return '<tr data-local-idx="' + i + '" style="cursor:pointer">' +
+        '<td class="mono" style="color:var(--tx3);font-size:12px;width:36px">' + (i + 1) + '</td>' +
+        '<td><div class="cell-track">' + coverHtml('/api/cover/' + it.id, 'cover-sm') +
+          '<div class="tmeta"><strong>' + esc(it.title) + '</strong><small>' + esc(it.artist || '') + '</small></div></div></td>' +
+        '<td style="color:var(--tx2)">' + esc(it.album || '') + '</td>' +
+        '<td><span class="fmt ' + (ext === 'flac' ? 'fmt-hi' : '') + '">' + esc(ext.toUpperCase()) + '</span></td>' +
+        '<td class="mono" style="color:var(--tx2);font-size:12px;text-align:right">' + fmtDur(it.duration) + '</td>' +
+        '<td><button class="btn btn-acc btn-sm" type="button" data-local-play="' + i + '">播放</button></td></tr>';
+    }).join('');
+    $('#localResult').innerHTML = '<table class="tbl"><thead><tr><th>#</th><th>歌曲</th><th>专辑</th><th>音质</th><th style="text-align:right">时长</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  function renderSearchResults(emptyMsg) {
     const items = state.searchItems || [];
     $('#resultHead').hidden = items.length === 0;
     updateDlButtons();
     if (!items.length) {
-      $('#dlResult').innerHTML = '<div class="muted" style="padding:18px">输入歌名后点击搜索，可查看音质候选并下载。</div>';
+      $('#dlResult').innerHTML = '<div class="muted" style="padding:18px">' + esc(emptyMsg || '输入歌名后点击搜索，网盘没有的歌会自动搜索下载候选。') + '</div>';
       return;
     }
     const rows = items.map((it) => {
@@ -1080,7 +1137,11 @@
     });
     $('#libFormat').onchange = (e) => { state.libFormat = e.target.value; state.libPage = 1; renderLibrary(); };
 
-    $('#dlSearchBtn').onclick = doSearchMusic;
+    $('#dlSearchBtn').onclick = () => doSearchMusic(false);
+    $('#localPlayAllBtn').onclick = () => {
+      if (state.localSearchItems && state.localSearchItems.length) playFromList(state.localSearchItems, 0);
+    };
+    $('#localMoreVerBtn').onclick = () => doSearchMusic(true);
     $('#dlQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSearchMusic(); });
     $('#dlAll').onchange = (e) => {
       state.searchSelected.clear();
@@ -1157,6 +1218,17 @@
         await apiPost('/api/scan/start', {}); toast('已开始扫描当前网盘', 'ok'); refreshStatus(false); return;
       }
 
+      const localPlayBtn = e.target.closest('[data-local-play]');
+      if (localPlayBtn) {
+        e.stopPropagation();
+        if (state.localSearchItems) playFromList(state.localSearchItems, parseInt(localPlayBtn.getAttribute('data-local-play'), 10));
+        return;
+      }
+      const localRow = e.target.closest('tr[data-local-idx]');
+      if (localRow && state.localSearchItems) {
+        playFromList(state.localSearchItems, parseInt(localRow.getAttribute('data-local-idx'), 10));
+        return;
+      }
       const dlOne = e.target.closest('[data-dl-one]');
       if (dlOne) { startDownload([dlOne.getAttribute('data-dl-one')], false, dlOne); return; }
       const dlDry = e.target.closest('[data-dl-dry]');

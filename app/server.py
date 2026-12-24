@@ -1413,7 +1413,8 @@ class CloudMusicHandler(BaseHTTPRequestHandler):
                              "text/plain; charset=utf-8")
             return
         ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}.get(candidate.suffix, "application/octet-stream")
+                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
+                 ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json; charset=utf-8"}.get(candidate.suffix.lower(), "application/octet-stream")
         self._send_bytes(200, candidate.read_bytes(), ctype)
 
 

@@ -350,8 +350,8 @@ def check_auth(params: dict[str, Any]) -> str | None:
     password = server.get("password") or ""
 
     # 1) token + salt
-    token = params.get("token")
-    salt = params.get("salt")
+    token = params.get("t") or params.get("token")
+    salt = params.get("s") or params.get("salt")
     if token and salt:
         try:
             digest = hashlib.md5((password + str(salt)).encode("utf-8")).hexdigest()

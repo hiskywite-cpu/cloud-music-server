@@ -279,6 +279,110 @@ def kugou_lyrics(hash_val: str, duration_ms: int = 0) -> str:
     return base64.b64decode(raw).decode("utf-8", "ignore")
 
 
+
+# ---------------------------------------------------------------- iTunes 封面（主源）/ LRCLIB 歌词（主源）
+ITUNES_URL = "https://itunes.apple.com/search"
+LRCLIB_GET = "https://lrclib.net/api/get"
+LRCLIB_SEARCH = "https://lrclib.net/api/search"
+LRCLIB_HEADERS = {"User-Agent": "cloud-music-server/1.0 (https://github.com/hiskywite-cpu/cloud-music-server)"}
+_ITUNES_GAP = 3.2  # iTunes 约 20 次/分钟
+_IT_LAST = [0.0]
+_IT_LOCK = threading.Lock()
+
+
+def _itunes_search(term: str) -> list[dict]:
+    with _IT_LOCK:
+        wait = _ITUNES_GAP - (time.time() - _IT_LAST[0])
+        if wait > 0:
+            time.sleep(wait)
+        _IT_LAST[0] = time.time()
+        url = ITUNES_URL + "?" + urllib.parse.urlencode(
+            {"term": term, "entity": "song", "limit": 5, "media": "music", "country": "TW"})
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            obj = json.loads(r.read().decode("utf-8", "replace"))
+    return [x for x in (obj.get("results") or []) if isinstance(x, dict)]
+
+
+def itunes_cover_url(title: str, artist: str, album: str = "", duration: float = 0) -> str:
+    """iTunes 搜歌取高清封面 URL；歌手或专辑对不上宁可不要。"""
+    term = f"{artist} {title}".strip()
+    if not term:
+        return ""
+    try:
+        results = _itunes_search(term)
+    except Exception:
+        log.debug("iTunes 封面搜索失败 %s", term, exc_info=True)
+        return ""
+    nt, na, nal = _clean_title(title), norm_text(artist), norm_text(album)
+    best, best_score = None, 0
+    for r in results:
+        score = 0
+        nn = _clean_title(str(r.get("trackName") or ""))
+        if nt and nn:
+            if nt == nn:
+                score += 60
+            elif nt in nn or nn in nt:
+                score += 40
+        ra = norm_text(str(r.get("artistName") or ""))
+        artist_ok = bool(na and ra and (na in ra or ra in na))
+        if artist_ok:
+            score += 30
+        rc = norm_text(str(r.get("collectionName") or ""))
+        album_ok = bool(nal and rc and (nal in rc or rc in nal))
+        if album_ok:
+            score += 20
+        dur_ok = False
+        if duration and duration > 1 and r.get("trackTimeMillis"):
+            dur_ok = abs(float(r["trackTimeMillis"]) / 1000.0 - duration) <= 3
+            if dur_ok:
+                score += 20
+        if (artist_ok or album_ok or (dur_ok and nt and nt == nn)) and score > best_score:
+            best, best_score = r, score
+    if not best or best_score < 50:
+        return ""
+    art = str(best.get("artworkUrl100") or best.get("artworkUrl60") or "")
+    return art.replace("100x100bb", "600x600bb").replace("60x60bb", "600x600bb")
+
+
+def lrclib_lyrics(title: str, artist: str, album: str = "", duration: float = 0) -> str:
+    """LRCLIB 取同步歌词，精确匹配优先，搜索兜底。"""
+    if not title:
+        return ""
+    params = {"track_name": title, "artist_name": artist}
+    if album and album != "单曲合集":
+        params["album_name"] = album
+    if duration and duration > 1:
+        params["duration"] = int(duration)
+    try:
+        raw = _http_bytes(LRCLIB_GET + "?" + urllib.parse.urlencode(params), None, LRCLIB_HEADERS)
+        obj = json.loads(raw.decode("utf-8", "replace"))
+        lrc = str(obj.get("syncedLyrics") or obj.get("plainLyrics") or "")
+        if lrc.strip():
+            return lrc
+    except Exception:
+        pass
+    try:
+        q = f"{artist} {title}".strip()
+        raw = _http_bytes(LRCLIB_SEARCH + "?" + urllib.parse.urlencode({"q": q}), None, LRCLIB_HEADERS)
+        arr = json.loads(raw.decode("utf-8", "replace"))
+        nt, na = _clean_title(title), norm_text(artist)
+        for item in arr if isinstance(arr, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if _clean_title(str(item.get("trackName") or "")) != nt:
+                continue
+            ia = norm_text(str(item.get("artistName") or ""))
+            if na and ia and na not in ia and ia not in na:
+                continue
+            lrc = str(item.get("syncedLyrics") or item.get("plainLyrics") or "")
+            if lrc.strip():
+                return lrc
+    except Exception:
+        log.debug("LRCLIB 歌词失败 %s %s", artist, title, exc_info=True)
+    return ""
+
+
 # ---------------------------------------------------------------- 单曲补全
 def _has_cover(row) -> bool:
     p = row["cover_path"] if "cover_path" in row.keys() else ""
@@ -303,6 +407,34 @@ def enrich_track(con, row, force: bool = False) -> str:
 
     sets: dict = {}
     got_something = False
+
+    # ---- 0. iTunes 封面 / LRCLIB 歌词主源（酷狗/网易云兜底）----
+    pre: dict = {}
+    album0 = row["album"] or ""
+    dur0 = float(row["duration"] or 0)
+    if want_covers and (force or not _has_cover(row)):
+        try:
+            curl_ = itunes_cover_url(title, artist, album0, dur0)
+            if curl_:
+                data = _download(curl_)
+                if data and len(data) > 1024:
+                    fp = _save_cover_rel(data, str(COVERS_DIR / f"{tid}.jpg"))
+                    if fp:
+                        pre.update({"cover_path": fp, "cover_id": tid, "netease_cover_done": 1})
+        except Exception:
+            log.debug("iTunes 封面补全失败 %s", tid, exc_info=True)
+    if want_lyrics and not (row["lyrics"] or "").strip():
+        try:
+            lrc0 = lrclib_lyrics(title, artist, album0, dur0)
+            if lrc0:
+                pre["lyrics"] = lrc0
+        except Exception:
+            pass
+    if pre and _has_cover(row) is False and "cover_path" in pre and (pre.get("lyrics") or (row["lyrics"] or "").strip()):
+        pre.update({"enriched": 1, "lyrics_checked": 1})
+        con.execute("UPDATE tracks SET " + ", ".join(f"{k}=?" for k in pre) + " WHERE id=?",
+                    list(pre.values()) + [tid])
+        return "ok"
 
     # ---- 1. 酷狗主源 ----
     try:
@@ -341,7 +473,7 @@ def enrich_track(con, row, force: bool = False) -> str:
             if kname and (row["album"] or "") in ("", "单曲合集"):
                 sets["album"] = kname
                 sets["album_id"] = album_id_for(artist, kname)
-            if img_tpl and want_covers and (force or not _has_cover(row)):
+            if img_tpl and want_covers and "cover_path" not in pre and (force or not _has_cover(row)):
                 try:
                     data = _download(img_tpl)
                     if data and len(data) > 1024:
@@ -350,13 +482,15 @@ def enrich_track(con, row, force: bool = False) -> str:
                             sets.update({"cover_path": fp, "cover_id": tid, "netease_cover_done": 1})
                 except Exception:
                     log.debug("酷狗封面下载失败 %s", tid, exc_info=True)
-            if want_lyrics and h:
+            if want_lyrics and h and "lyrics" not in pre:
                 try:
                     lrc = kugou_lyrics(h, int((kdur or 0) * 1000))
                     if lrc and "[00:" in lrc:
                         sets["lyrics"] = lrc
                 except Exception:
                     pass
+            for k, v in pre.items():
+                sets.setdefault(k, v)
             sets["lyrics_checked"] = 1
             sets["enriched"] = 1
             # 标记 netease_id 字段为 kugou:<hash> 表示已通过主源完成
@@ -372,6 +506,11 @@ def enrich_track(con, row, force: bool = False) -> str:
         songs = netease_search(title, artist)
         song = pick_song(songs, title, artist)
         if not song:
+            if pre:
+                pre.update({"enriched": 1, "lyrics_checked": 1})
+                con.execute("UPDATE tracks SET " + ", ".join(f"{k}=?" for k in pre) + " WHERE id=?",
+                            list(pre.values()) + [tid])
+                return "ok"
             tries = int(row["enrich_tries"] or 0) + 1
             con.execute("UPDATE tracks SET enrich_tries=?, enriched=?, lyrics_checked=1 WHERE id=?",
                         (tries, 2 if tries >= MAX_TRIES else 0, tid))
@@ -379,7 +518,7 @@ def enrich_track(con, row, force: bool = False) -> str:
         nid = int(song.get("id") or 0)
         if not nid:
             return "miss"
-        sets: dict = {"netease_id": str(nid), "enriched": 1, "lyrics_checked": 1}
+        sets: dict = {"netease_id": str(nid), "enriched": 1, "lyrics_checked": 1, **pre}
         detail = song_detail(nid) or song
         al = detail.get("al") or detail.get("album") or {}
         dt = detail.get("dt") or (detail.get("dt") == 0 and 0) or 0
@@ -393,7 +532,7 @@ def enrich_track(con, row, force: bool = False) -> str:
             sets["album"] = album_name
             sets["album_id"] = album_id_for(artist, album_name)
         pic = str(al.get("picUrl") or "")
-        if pic and config.load_config()["enrich"].get("fetch_covers", True) and (force or not _has_cover(row)):
+        if pic and "cover_path" not in pre and config.load_config()["enrich"].get("fetch_covers", True) and (force or not _has_cover(row)):
             try:
                 data = _download(pic + "?param=300y300")
                 fp = _save_cover_rel(data, str(COVERS_DIR / f"{tid}.jpg"))
@@ -401,7 +540,7 @@ def enrich_track(con, row, force: bool = False) -> str:
                     sets.update({"cover_path": fp, "cover_id": tid, "netease_cover_done": 1})
             except Exception:
                 log.warning("封面下载失败 %s", tid, exc_info=True)
-        if config.load_config()["enrich"].get("fetch_lyrics", True):
+        if "lyrics" not in pre and config.load_config()["enrich"].get("fetch_lyrics", True):
             try:
                 lrc = fetch_lyrics(nid)
             except Exception:

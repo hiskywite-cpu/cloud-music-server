@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import re
 import tempfile
 import threading
@@ -301,14 +302,14 @@ class MusicImporter:
             if existing and not existing.get("_fuzzy_artist"):
                 hist_path = existing.get("target_path") or ""
                 hist_provider = "aliyun" if hist_path.startswith("aliyun:/") else "quark"
-                if hist_provider == self.provider:
+                if hist_provider == self.provider and self._match_in_index(index, artist, title):
                     return {
                         "status": "skipped_existing",
                         "reason": f"已导入过到{self.provider_label}（歌手+歌名一致）",
                         "track": track_info, "existing_path": hist_path.replace("aliyun:", "", 1) if hist_path.startswith("aliyun:") else hist_path,
                     }
             dup = self._match_in_index(index, artist, title)
-            if dup:
+            if dup and not force:
                 return {
                     "status": "skipped_existing",
                     "reason": f"{self.provider_label}目录已存在（{dup['file_name']}）",
@@ -331,6 +332,9 @@ class MusicImporter:
             real_artist = clean_filename_part(artist)
             real_title = clean_filename_part(title)
             ext = dl.get("ext") or "mp3"
+            from .. import config as _mcfg
+            allowed={e.lower() for e in _mcfg.load_config()["scan"]["audio_formats"]}
+            if "."+ext.lower() not in allowed: raise RuntimeError(f"下载产物 .{ext} 不在曲库白名单 {sorted(allowed)}")
             remote_name = f"{real_artist} - {real_title}.{ext}" if real_artist else f"{real_title}.{ext}"
             if dry_run:
                 return {

@@ -37,6 +37,7 @@ CONTENT_TYPES = {
 _STOP_EVENT = threading.Event()
 _STATUS_LOCK = threading.Lock()
 _RUNNING = False
+_RESCAN_PENDING = False
 _STATUS: dict = {}
 
 
@@ -743,9 +744,10 @@ def sync_active_provider_visibility(active: str | None = None) -> dict:
 
 
 def scan_all(trigger: str = "manual", progress_cb=None, only_providers: list[str] | None = None) -> dict:
-    global _RUNNING
+    global _RUNNING, _RESCAN_PENDING
     with _STATUS_LOCK:
         if _RUNNING:
+            _RESCAN_PENDING = True
             return {"ok": False, "error": "扫描正在进行中", "already_running": True}
         _RUNNING = True
     _STOP_EVENT.clear()
@@ -937,6 +939,10 @@ def scan_all(trigger: str = "manual", progress_cb=None, only_providers: list[str
     finally:
         with _STATUS_LOCK:
             _RUNNING = False
+            pending = _RESCAN_PENDING
+            _RESCAN_PENDING = False
+        if pending:
+            threading.Thread(target=scan_all, kwargs={"trigger": "rescan_after_import"}, name="library-rescan", daemon=True).start()
 
 
 def _upsert(con, row: dict, old, note):

@@ -605,7 +605,7 @@ def _search_music(query: str, limit: int = 20) -> dict:
             "ext": (c.get("ext") or "mp3").lower(),
             "source": c.get("source") or "",
             "match_score": round(score, 1),
-            "hash": c.get("hash") or "",
+            "hash": c.get("_hash") or c.get("hash") or "",
             "_candidate": c,
         })
     def _artist_rank(it):
@@ -768,7 +768,17 @@ def _start_import_job(tracks: list, text: str, provider: str, target_dir: str | 
             from .importer.musiclib import parse_playlist
             imp = MusicImporter(config=_importer_cfg_for_provider(provider))
             task_list: list = []
-            if text:
+            if candidate_ids:
+                missing=[]
+                with _SEARCH_LOCK:
+                    for cid in candidate_ids:
+                        c=_SEARCH_CANDIDATES.get(str(cid))
+                        if c: task_list.append({"__candidate__": dict(c), "artist": c.get("artist") or "", "title": c.get("title") or ""})
+                        else: missing.append(str(cid))
+                if missing: LOG.warning("import job %s cid missing %s", job_id, missing[:5])
+                if not task_list: raise RuntimeError("所选候选已过期，请重新搜索后再点下载")
+                job["total"]=len(task_list)
+            elif text:
                 parsed = _parse_playlist_text(text, "artist_first")
                 if parsed.get("ok"):
                     task_list = parsed.get("tracks") or []
@@ -776,13 +786,6 @@ def _start_import_job(tracks: list, text: str, provider: str, target_dir: str | 
                         job["total"] = len(task_list)
                 else:
                     raise RuntimeError(parsed.get("error") or "歌单解析失败")
-            elif candidate_ids:
-                with _SEARCH_LOCK:
-                    for cid in candidate_ids:
-                        c = _SEARCH_CANDIDATES.get(str(cid))
-                        if c:
-                            task_list.append({"__candidate__": c, "artist": c.get("artist") or "", "title": c.get("title") or ""})
-                job["total"] = len(task_list)
             elif tracks:
                 task_list = tracks[:200]
 
@@ -887,7 +890,8 @@ def start_scan(providers=None):
             kwargs = {"trigger": "manual"}
             if providers and "only_providers" in params:
                 kwargs["only_providers"] = providers
-            library.scan_all(**kwargs)
+            r=library.scan_all(**kwargs)
+            if r and r.get("already_running"): LOG.info("scan deferred, will rescan")
         except Exception:
             LOG.exception("Background scan failed")
         finally:

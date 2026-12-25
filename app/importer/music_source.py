@@ -400,6 +400,7 @@ def download_track(
     min_bytes: int = 800_000,
     download_extras: bool = False,
 ) -> dict:
+    candidate=dict(candidate)
     Path(dest_dir).mkdir(parents=True, exist_ok=True)
     url, actual_q, actual_ext = _resolve_candidate_url(candidate, timeout=min(timeout, 15.0))
 

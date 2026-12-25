@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -129,6 +130,71 @@ def _upstream(url: str, headers: dict, start: int, end: int):
     return _OPENER.open(request, timeout=30)
 
 
+def _aliyun_counterpart(track_row):
+    """夸克 FLAC 上游限速严重(~11KB/s)，同路径有阿里副本时改走阿里。"""
+    if str(row_val(track_row, "provider", "")) != "quark":
+        return None
+    path = str(row_val(track_row, "path", "") or "")
+    if not path:
+        return None
+    try:
+        con = _conn()
+        try:
+            row = con.execute(
+                "SELECT fid, size FROM tracks WHERE provider='aliyun' AND path=? LIMIT 1",
+                (path,)).fetchone()
+        finally:
+            con.close()
+    except Exception:
+        return None
+    if row and row[0]:
+        return str(row[0]), int(row[1] or 0)
+    return None
+
+
+def _fetch_segment(provider, fid, start, end):
+    last = None
+    for attempt in range(3):
+        try:
+            url, extra = _download_target(provider, fid, refresh=attempt > 0)
+            resp = _upstream(url, extra, start, end)
+            try:
+                data = resp.read()
+            finally:
+                resp.close()
+            if len(data) == end - start + 1:
+                return data
+            last = RuntimeError(f"segment short {len(data)}/{end-start+1}")
+        except Exception as exc:
+            last = exc
+            with _URL_LOCK:
+                _URL_CACHE.pop((provider, fid), None)
+    raise last or RuntimeError("segment fetch failed")
+
+
+def _parallel_body(handler, provider, fid, start, end):
+    """阿里单连接~90KB/s限速，4路并行分段可达~350KB/s；按序写出。"""
+    _download_target(provider, fid)
+    seg = 512 * 1024
+    bounds = []
+    cur = start
+    first = True
+    while cur <= end:
+        size = 256 * 1024 if first else seg
+        bounds.append((cur, min(end, cur + size - 1)))
+        cur += size
+        first = False
+    window = 6
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {}
+        nxt = 0
+        for idx, (s0, e0) in enumerate(bounds):
+            while nxt < len(bounds) and nxt < idx + window:
+                futures[nxt] = pool.submit(_fetch_segment, provider, fid, *bounds[nxt])
+                nxt += 1
+            handler.wfile.write(futures.pop(idx).result())
+
+
 def proxy_stream(handler, track_row, range_header: str | None, is_download: bool = False,
                  method: str = "GET") -> None:
     """Proxy an audio response, forwarding credentials and ranges through redirects."""
@@ -143,9 +209,42 @@ def proxy_stream(handler, track_row, range_header: str | None, is_download: bool
         handler.end_headers()
         return
     start, end, partial = parsed
+    suffix0 = str(row_val(track_row, "suffix", "") or "").lower().lstrip(".")
+    parallel = False
+    if suffix0 == "flac" and not is_download:
+        counterpart = _aliyun_counterpart(track_row)
+        if counterpart:
+            fid, alt_size = counterpart
+            if alt_size > 0 and alt_size != total:
+                total = alt_size
+                parsed = _parse_range(range_header, total)
+                if parsed is None:
+                    handler.send_response(416)
+                    handler.send_header("Content-Range", f"bytes */{total}")
+                    handler.send_header("Content-Length", "0")
+                    handler.end_headers()
+                    return
+                start, end, partial = parsed
+            provider = "aliyun"
+            parallel = True
+        elif provider == "aliyun":
+            parallel = True
+    if parallel and method != "HEAD":
+        # 阿里直链无鉴权且支持 Range：302 让播放器国内直连 CDN，
+        # 绕开新加坡代理限速（夸克 FLAC 11KB/s、阿里代理 ~90KB/s 且间歇卡死）
+        try:
+            _url, _extra = _download_target(provider, fid)
+            handler.send_response(302)
+            handler.send_header("Location", _url)
+            handler.send_header("Cache-Control", "private, max-age=600")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        except Exception:
+            pass
     resp = None
     try:
-        for attempt in range(3):
+        for attempt in range(0 if parallel else 3):
             try:
                 url, extra = _download_target(provider, fid, refresh=attempt > 0)
                 resp = _upstream(url, extra, start, end)
@@ -160,10 +259,10 @@ def proxy_stream(handler, track_row, range_header: str | None, is_download: bool
                     return
                 handler._send_bytes(502, f"Upstream HTTP {exc.code}".encode(), "text/plain; charset=utf-8")
                 return
-        if resp is None:
+        if resp is None and not parallel:
             handler._send_bytes(502, b"Upstream unavailable", "text/plain; charset=utf-8")
             return
-        upstream_range = resp.headers.get("Content-Range")
+        upstream_range = resp.headers.get("Content-Range") if resp is not None else None
         is_partial = partial
         status = 206 if is_partial else 200
         handler.send_response(status)
@@ -171,7 +270,7 @@ def proxy_stream(handler, track_row, range_header: str | None, is_download: bool
             content_range = upstream_range or (f"bytes {start}-{end}/{total}" if total else None)
             if content_range:
                 handler.send_header("Content-Range", content_range)
-        content_length = resp.headers.get("Content-Length")
+        content_length = resp.headers.get("Content-Length") if resp is not None else None
         if not content_length and total > 0:
             content_length = str(max(0, end - start + 1))
         if content_length:
@@ -192,6 +291,9 @@ def proxy_stream(handler, track_row, range_header: str | None, is_download: bool
                                 f'attachment; filename="{safe}"; filename*=UTF-8\'\'{urllib.parse.quote(name)}')
         handler.end_headers()
         if method == "HEAD":
+            return
+        if parallel:
+            _parallel_body(handler, provider, fid, start, end)
             return
         while True:
             chunk = resp.read(64 * 1024)
